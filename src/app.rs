@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -129,6 +130,7 @@ pub struct App {
     pub mpris_metadata_pending: bool,
     pub last_mpris_position_ms: u128,
     pub last_mpris_volume: Option<f64>,
+    folder_selections: HashMap<PathBuf, PathBuf>,
     queue_scan_tx: Sender<PathBuf>,
     queue_scan_rx: Receiver<QueueScanResult>,
     play_pending_queue_add: bool,
@@ -220,6 +222,7 @@ impl App {
             mpris_metadata_pending: false,
             last_mpris_position_ms: 0,
             last_mpris_volume: None,
+            folder_selections: HashMap::new(),
             queue_scan_tx,
             queue_scan_rx,
             play_pending_queue_add: false,
@@ -227,7 +230,7 @@ impl App {
             track_asset_rx,
         };
         app.update_folder_items();
-        app.folder_tree_state.select(Some(0));
+        app.select_folder_index(0);
         app.queue_state.select(Some(0));
         app
     }
@@ -454,12 +457,29 @@ impl App {
         }
     }
 
+    fn remember_folder_selection(&mut self) {
+        if let Some(path) = self.folder_items.get(self.selected_folder_index) {
+            self.folder_selections
+                .insert(self.library_path.clone(), path.clone());
+        }
+    }
+
+    pub(crate) fn select_folder_index(&mut self, index: usize) {
+        self.selected_folder_index = index;
+        self.folder_tree_state.select(Some(index));
+        self.remember_folder_selection();
+    }
+
+    pub fn folder_breadcrumb(&self) -> String {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        breadcrumb_for(&self.library_path, home.as_deref())
+    }
+
     pub fn move_up(&mut self) {
         match self.focus {
             Focus::Tree => {
                 if self.selected_folder_index > 0 {
-                    self.selected_folder_index -= 1;
-                    self.folder_tree_state.select(Some(self.selected_folder_index));
+                    self.select_folder_index(self.selected_folder_index - 1);
                 }
             }
             Focus::Queue => {
@@ -490,8 +510,7 @@ impl App {
         match self.focus {
             Focus::Tree => {
                 if self.selected_folder_index < self.folder_items.len().saturating_sub(1) {
-                    self.selected_folder_index += 1;
-                    self.folder_tree_state.select(Some(self.selected_folder_index));
+                    self.select_folder_index(self.selected_folder_index + 1);
                 }
             }
             Focus::Queue => {
@@ -626,7 +645,8 @@ impl App {
             self.current_index = self.queue.iter().position(|it| it.id == id);
         }
         self.queue_items_dirty = true;
-    }pub fn execute_selected_control(&mut self) {
+    }
+    pub fn execute_selected_control(&mut self) {
         match self.selected_control_index {
             0 => self.activate_shuffle(),
             1 => self.clear_queue(),
@@ -638,15 +658,21 @@ impl App {
     pub fn enter_directory(&mut self) {
         if let Some(path) = self.folder_items.get(self.selected_folder_index).cloned() {
             if path.is_dir() {
+                self.remember_folder_selection();
                 self.library_path = path;
                 self.update_folder_items();
-                self.selected_folder_index = 0;
-                self.folder_tree_state.select(Some(0));
+
+                let remembered = self.folder_selections.get(&self.library_path).cloned();
+                let index = remembered
+                    .and_then(|selected| self.folder_items.iter().position(|item| item == &selected))
+                    .unwrap_or(0);
+                self.select_folder_index(index);
             }
         }
     }
 
     pub fn go_back(&mut self) {
+        self.remember_folder_selection();
         let old_path = self.library_path.clone();
         // At the filesystem root there is no parent; fall back to the home dir
         // so the key still does something useful.
@@ -658,12 +684,17 @@ impl App {
             self.library_path = parent;
             self.update_folder_items();
 
-            if let Some(index) = self.folder_items.iter().position(|p| p == &old_path) {
-                self.selected_folder_index = index;
-            } else {
-                self.selected_folder_index = 0;
-            }
-            self.folder_tree_state.select(Some(self.selected_folder_index));
+            let remembered = self
+                .folder_selections
+                .get(&self.library_path)
+                .cloned()
+                .unwrap_or(old_path);
+            let index = self
+                .folder_items
+                .iter()
+                .position(|item| item == &remembered)
+                .unwrap_or(0);
+            self.select_folder_index(index);
         }
     }
 
@@ -696,8 +727,7 @@ impl App {
                 .to_lowercase()
                 .contains(&query)
         }) {
-            self.selected_folder_index = index;
-            self.folder_tree_state.select(Some(index));
+            self.select_folder_index(index);
         }
     }
 
@@ -846,5 +876,43 @@ impl App {
             self.tick_render_cache.volume,
             self.tick_render_cache.muted,
         )
+    }
+}
+
+fn breadcrumb_for(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Ok(relative) = path.strip_prefix(home) {
+            return format!("~/{}", relative.display());
+        }
+    }
+    path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breadcrumb_for;
+    use std::path::Path;
+
+    #[test]
+    fn breadcrumb_uses_home_prefix() {
+        assert_eq!(
+            breadcrumb_for(Path::new("/home/user/Music/Artist"), Some(Path::new("/home/user"))),
+            "~/Music/Artist"
+        );
+    }
+
+    #[test]
+    fn breadcrumb_handles_home_and_external_paths() {
+        assert_eq!(
+            breadcrumb_for(Path::new("/home/user"), Some(Path::new("/home/user"))),
+            "~"
+        );
+        assert_eq!(
+            breadcrumb_for(Path::new("/srv/music"), Some(Path::new("/home/user"))),
+            "/srv/music"
+        );
     }
 }

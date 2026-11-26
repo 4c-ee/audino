@@ -86,10 +86,11 @@ fn render_folder_tree(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::
 
     let focused = app.focus == Focus::Tree;
 
+    let breadcrumb = app.folder_breadcrumb();
     let title = if app.is_searching {
-        format!(" Folder Tree (Search: {}) ", app.search_query)
+        format!(" Folder Tree ({}) (Search: {}) ", breadcrumb, app.search_query)
     } else {
-        " Folder Tree ".to_string()
+        format!(" Folder Tree ({}) ", breadcrumb)
     };
 
     let mut block = Block::default()

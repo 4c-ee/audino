@@ -223,8 +223,7 @@ where B::Error: std::error::Error + Send + Sync + 'static
                     KeyCode::Char('.') => {
                         app.show_hidden = !app.show_hidden;
                         app.update_folder_items();
-                        app.selected_folder_index = 0;
-                        app.folder_tree_state.select(Some(0));
+                        app.select_folder_index(0);
                     }
                     KeyCode::Tab => app.next_focus(),
                     KeyCode::Char(' ') => {
