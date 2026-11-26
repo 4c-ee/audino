@@ -46,9 +46,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 }
 
 fn render_folder_tree(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::theme::ThemeColors, corner_rounding: bool) {
-    let need_rebuild = app.folder_items_cache.is_none()
-        || app.folder_items_dirty
-        || app.folder_items_cache_area != Some((area.width, area.height));
+    let need_rebuild = app.folder_items_cache.is_none() || app.folder_items_dirty;
     if need_rebuild {
         let mut entries: Vec<CachedFolderEntry> = Vec::with_capacity(app.folder_items.len());
         for path in &app.folder_items {
@@ -56,18 +54,18 @@ fn render_folder_tree(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            entries.push(CachedFolderEntry {
-                is_dir: path.is_dir(),
-                name,
-            });
+            let prefix = if path.is_dir() { "▸ " } else { "  " };
+            let mut text = String::with_capacity(prefix.len() + name.len());
+            text.push_str(prefix);
+            text.push_str(&name);
+            entries.push(CachedFolderEntry { text });
         }
         app.folder_items_cache = Some(entries);
-        app.folder_items_cache_area = Some((area.width, area.height));
         app.folder_items_dirty = false;
     }
 
     let cache = app.folder_items_cache.as_ref().unwrap();
-    let items: Vec<ListItem> = cache
+    let items: Vec<ListItem<'_>> = cache
         .iter()
         .enumerate()
         .map(|(i, entry)| {
@@ -76,11 +74,7 @@ fn render_folder_tree(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::
             } else {
                 colors.folder_normal_style()
             };
-            let prefix = if entry.is_dir { "▸ " } else { "  " };
-            let mut line = String::with_capacity(prefix.len() + entry.name.len());
-            line.push_str(prefix);
-            line.push_str(&entry.name);
-            ListItem::new(line).style(style)
+            ListItem::new(entry.text.as_str()).style(style)
         })
         .collect();
 
@@ -106,58 +100,51 @@ fn render_folder_tree(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::
 }
 
 fn render_queue(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::theme::ThemeColors, corner_rounding: bool) {
-    let need_rebuild = app.queue_items_cache.is_none()
-        || app.queue_items_dirty
-        || app.queue_items_cache_area != Some((area.width, area.height));
+    let need_rebuild = app.queue_items_cache.is_none() || app.queue_items_dirty;
     if need_rebuild {
+        use std::fmt::Write;
+
         let mut entries: Vec<CachedQueueEntry> = Vec::with_capacity(app.queue.len());
         for item in &app.queue {
-            let track_str = item
-                .meta
-                .track_number
-                .clone()
-                .unwrap_or_else(|| "??".to_string());
-            let artist = item
-                .meta
-                .artist
-                .clone()
-                .unwrap_or_else(|| "Unknown Artist".to_string());
-            let album = item
-                .meta
-                .album
-                .clone()
-                .unwrap_or_else(|| "Unknown Album".to_string());
-            let title_owned: String;
-            let title: String = if let Some(t) = item.meta.title.clone() {
-                t
-            } else {
-                title_owned = item
-                    .path
+            let track = item.meta.track_number.as_deref().unwrap_or("??");
+            let artist = item.meta.artist.as_deref().unwrap_or("Unknown Artist");
+            let album = item.meta.album.as_deref().unwrap_or("Unknown Album");
+            let fallback_title = item.meta.title.is_none().then(|| {
+                item.path
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                title_owned
-            };
-            entries.push(CachedQueueEntry {
-                track_str,
-                artist,
-                album,
-                title,
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             });
+            let title = item
+                .meta
+                .title
+                .as_deref()
+                .or(fallback_title.as_deref())
+                .unwrap_or_default();
+
+            let mut text = String::with_capacity(96);
+            let _ = write!(
+                text,
+                "{:>2} {:20} {:20} {}",
+                track,
+                truncate(title, 20),
+                truncate(album, 20),
+                artist
+            );
+            entries.push(CachedQueueEntry { text });
         }
         app.queue_items_cache = Some(entries);
-        app.queue_items_cache_area = Some((area.width, area.height));
         app.queue_items_dirty = false;
     }
 
     let cache = app.queue_items_cache.as_ref().unwrap();
-    let items: Vec<ListItem> = cache
+    let items: Vec<ListItem<'_>> = cache
         .iter()
         .enumerate()
         .map(|(i, entry)| {
             let mut style = if Some(i) == app.current_index {
                 colors.queue_current_style()
-            } else if app.current_index.map_or(false, |curr| i < curr) {
+            } else if app.current_index.is_some_and(|current| i < current) {
                 colors.queue_played_style()
             } else {
                 colors.queue_normal_style()
@@ -171,17 +158,7 @@ fn render_queue(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::theme:
                 };
             }
 
-            use std::fmt::Write;
-            let mut s = String::with_capacity(64);
-            let _ = write!(
-                s,
-                "{:>2} {:20} {:20} {}",
-                entry.track_str,
-                truncate(&entry.artist, 20),
-                truncate(&entry.album, 20),
-                entry.title
-            );
-            ListItem::new(s).style(style)
+            ListItem::new(entry.text.as_str()).style(style)
         })
         .collect();
 

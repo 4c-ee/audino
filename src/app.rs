@@ -77,16 +77,14 @@ impl QueueItem {
 
 #[derive(Clone)]
 pub struct CachedFolderEntry {
-    pub is_dir: bool,
-    pub name: String,
+    /// Final display text, rebuilt only when the folder contents change.
+    pub text: String,
 }
 
 #[derive(Clone)]
 pub struct CachedQueueEntry {
-    pub track_str: String,
-    pub artist: String,
-    pub album: String,
-    pub title: String,
+    /// Final display text, rebuilt only when the queue changes.
+    pub text: String,
 }
 
 pub struct App {
@@ -121,9 +119,7 @@ pub struct App {
     pub folder_items_dirty: bool,
     pub queue_items_dirty: bool,
     pub folder_items_cache: Option<Vec<CachedFolderEntry>>,
-    pub folder_items_cache_area: Option<(u16, u16)>,
     pub queue_items_cache: Option<Vec<CachedQueueEntry>>,
-    pub queue_items_cache_area: Option<(u16, u16)>,
     tick_render_cache: TickRenderCache,
     pub last_mpris_playback: Option<MediaPlayback>,
     pub last_mpris_metadata_path: Option<PathBuf>,
@@ -208,9 +204,7 @@ impl App {
             folder_items_dirty: true,
             queue_items_dirty: true,
             folder_items_cache: None,
-            folder_items_cache_area: None,
             queue_items_cache: None,
-            queue_items_cache_area: None,
             tick_render_cache: TickRenderCache {
                 position: 0.0,
                 duration: 0.0,
