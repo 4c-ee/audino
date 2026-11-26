@@ -2,10 +2,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
-use crate::background::{QueueScanResult, is_audio_file, spawn_queue_scanner};
+use crate::background::{
+    QueueScanResult, TrackAssetRequest, TrackAssetResult, is_audio_file, pre_resize_for_art,
+    spawn_queue_scanner, spawn_track_asset_loader,
+};
 use crate::player::Player;
 use crate::metadata::MetadataProvider;
-use crate::lyrics::{self, LyricLine};
+use crate::lyrics::LyricLine;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::Protocol;
 use ratatui::widgets::ListState;
@@ -35,7 +38,6 @@ pub enum SortMethod {
 
 use crate::metadata::TrackMetadata;
 
-const ART_MAX_DIM: u32 = 1024;
 /// Number of controls in the QueueControls panel (Shuffle, Clear, Sort).
 const CONTROL_COUNT: usize = 3;
 
@@ -130,6 +132,8 @@ pub struct App {
     queue_scan_tx: Sender<PathBuf>,
     queue_scan_rx: Receiver<QueueScanResult>,
     play_pending_queue_add: bool,
+    track_asset_tx: Sender<TrackAssetRequest>,
+    track_asset_rx: Receiver<TrackAssetResult>,
 }
 
 pub struct TickRenderCache {
@@ -149,7 +153,10 @@ impl App {
 
         let metadata = MetadataProvider::new();
         let cached_metadata = metadata.cached_metadata_snapshot();
-        let (queue_scan_tx, queue_scan_rx) = spawn_queue_scanner(cached_metadata);
+        let art_cache_dir = metadata.art_cache_dir();
+        let (queue_scan_tx, queue_scan_rx) =
+            spawn_queue_scanner(cached_metadata, art_cache_dir);
+        let (track_asset_tx, track_asset_rx) = spawn_track_asset_loader();
 
         let (mpris_tx, mpris_rx) = mpsc::channel();
         let config_mpris = PlatformConfig {
@@ -214,6 +221,8 @@ impl App {
             queue_scan_tx,
             queue_scan_rx,
             play_pending_queue_add: false,
+            track_asset_tx,
+            track_asset_rx,
         };
         app.update_folder_items();
         app.folder_tree_state.select(Some(0));
@@ -299,6 +308,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.poll_queue_scanner();
+        self.poll_track_assets();
 
         if self.player.is_empty() {
             if let Some(current) = self.current_index {
@@ -332,53 +342,22 @@ impl App {
         }
     }
 
-    fn load_track_assets(&mut self, path: &PathBuf) {
-        let mut art_path: Option<PathBuf> = None;
-        if let Ok(Some(p)) = self.metadata.get_or_extract_album_art(path) {
-            art_path = Some(p);
-        }
-        if art_path.is_none() {
-            if let Some(parent) = path.parent() {
-                if let Ok(entries) = std::fs::read_dir(parent) {
-                    for entry in entries.filter_map(|e| e.ok()) {
-                        let fname = entry.file_name();
-                        let name = fname.to_string_lossy().to_lowercase();
-                        if name.starts_with("cover.") {
-                            let ext = name.strip_prefix("cover.").unwrap_or("");
-                            if ["png", "jpg", "jpeg", "webp"].contains(&ext) {
-                                art_path = Some(entry.path());
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let decoded = art_path
-            .as_deref()
-            .and_then(|p| image::ImageReader::open(p).ok())
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.decode().ok());
-
-        match decoded {
-            Some(img) => {
-                let resized = pre_resize_for_art(&img);
-                self.current_album_art = Some(Arc::new(resized));
-            }
-            None => {
-                self.current_album_art = None;
-            }
-        }
+    fn load_track_assets(&mut self, path: &Path) {
+        // Clear the previous track's assets immediately. Decoding, resizing,
+        // and lyric parsing are performed by the background asset worker.
+        self.current_album_art = None;
         self.current_protocol = None;
         self.last_art_area = None;
+        self.lyrics_path = None;
+        self.lyrics.clear();
 
-        if let Some(lrc_path) = lyrics::find_lrc_file(path) {
-            self.lyrics_path = Some(lrc_path.clone());
-            self.lyrics = lyrics::parse_lrc(&lrc_path);
-        } else {
-            self.lyrics_path = None;
-            self.lyrics = Vec::new();
+        let request = TrackAssetRequest {
+            path: path.to_path_buf(),
+            art_cache_path: self.metadata.album_art_path(path),
+            album_art_checked: self.metadata.album_art_is_checked(path),
+        };
+        if self.track_asset_tx.send(request).is_err() {
+            crate::log!("Track assets: worker is no longer running");
         }
     }
 
@@ -402,10 +381,12 @@ impl App {
     fn poll_queue_scanner(&mut self) {
         while let Ok(result) = self.queue_scan_rx.try_recv() {
             let first_new_index = self.queue.len();
-            for (path, metadata) in result.items {
-                self.metadata.store_metadata(&path, &metadata);
-                let metadata = Arc::new(metadata);
-                self.queue.push(QueueItem::new(path, self.next_id, metadata));
+            for item in result.items {
+                self.metadata
+                    .store_metadata(&item.path, &item.metadata, item.album_art);
+                let metadata = Arc::new(item.metadata);
+                self.queue
+                    .push(QueueItem::new(item.path, self.next_id, metadata));
                 self.next_id += 1;
             }
             self.queue_items_dirty = true;
@@ -416,6 +397,33 @@ impl App {
                     self.play_index(first_new_index);
                 }
             }
+        }
+    }
+
+    fn poll_track_assets(&mut self) {
+        while let Ok(result) = self.track_asset_rx.try_recv() {
+            let Some(current_path) = self
+                .current_index
+                .and_then(|index| self.queue.get(index))
+                .map(|item| item.path.clone())
+            else {
+                continue;
+            };
+            if current_path != result.path {
+                // A newer track replaced this request while it was loading.
+                continue;
+            }
+
+            if result.album_art_checked {
+                self.metadata
+                    .store_album_art(&result.path, result.album_art_data.as_deref());
+            }
+            self.current_album_art = result.album_art;
+            self.lyrics_path = result.lyrics_path;
+            self.lyrics = result.lyrics;
+            self.current_protocol = None;
+            self.last_art_area = None;
+            self.update_mpris_metadata(&current_path);
         }
     }
 
@@ -665,16 +673,20 @@ impl App {
         }
     }
 
-    pub fn update_mpris_metadata(&mut self, path: &PathBuf) {
+    pub fn update_mpris_metadata(&mut self, path: &Path) {
         if let Some(ref mut controls) = self.controls {
             let meta = self.metadata.get_metadata(path).ok();
             let duration = self.player.get_duration().ok().map(Duration::from_secs_f64);
 
             let mut art_url = None;
-            if let Ok(Some(art_path)) = self.metadata.get_or_extract_album_art(path) {
-                if let Some(path_str) = art_path.to_str() {
-                    art_url = Some(format!("file://{}", path_str));
-                }
+            // Artwork is extracted by the background worker. Only use the
+            // cache here after that worker has confirmed it was checked, so
+            // this path never reads the audio file on the UI thread.
+            if self.metadata.album_art_is_checked(path)
+                && let Ok(Some(art_path)) = self.metadata.get_or_extract_album_art(path)
+                && let Some(path_str) = art_path.to_str()
+            {
+                art_url = Some(format!("file://{}", path_str));
             }
 
             let mpris_meta = MediaMetadata {
@@ -686,7 +698,7 @@ impl App {
                 ..Default::default()
             };
             controls.set_metadata(mpris_meta).ok();
-            self.last_mpris_metadata_path = Some(path.clone());
+            self.last_mpris_metadata_path = Some(path.to_path_buf());
             self.mpris_metadata_pending = duration.is_none();
         }
     }
@@ -806,15 +818,4 @@ impl App {
             self.tick_render_cache.volume,
         )
     }
-}
-
-fn pre_resize_for_art(img: &image::DynamicImage) -> image::DynamicImage {
-    if img.width() <= ART_MAX_DIM && img.height() <= ART_MAX_DIM {
-        return img.clone();
-    }
-    let scale = (ART_MAX_DIM as f64 / img.width() as f64)
-        .min(ART_MAX_DIM as f64 / img.height() as f64);
-    let nw = ((img.width() as f64) * scale).round().max(1.0) as u32;
-    let nh = ((img.height() as f64) * scale).round().max(1.0) as u32;
-    img.resize(nw, nh, image::imageops::FilterType::Triangle)
 }
