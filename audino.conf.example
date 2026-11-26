@@ -1,5 +1,5 @@
-# Audino Theme Configuration
-# Colors can be specified as:
+# audino configuration
+# colors can be specified as:
 #   - RGB: r, g, b (e.g., "197, 197, 197")
 #   - Hex: #rrggbb (e.g., "#c5c5c5")
 # Boolean values: true, 1, yes, on (or false, 0, no, off)
@@ -8,8 +8,7 @@
 # Can be overridden by the -p flag
 library_path = ~/Music
 
-# mpv options passthrough: whitespace-separated key=value pairs, applied to the
-# mpv instance at startup (any mpv option works, e.g. audio-device, profile)
+# mpv options passthrough: whitespace-separated key=value pairs, applied to the mpv instance at startup (any mpv option works, e.g. audio-device, profile)
 #mpv_options = audio-device=hw:0,0 volume=80
 #mpv_options = profile=audio-gain
 
