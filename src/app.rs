@@ -291,8 +291,8 @@ impl App {
         crate::log!("App: Attempting to play index {}", index);
         if let Some(item) = self.queue.get(index) {
             let path = item.path.clone();
-            if let Err(e) = self.player.play(&path.to_string_lossy()) {
-                crate::log!("App: Error playing file: {:?}", e);
+            if let Err(_e) = self.player.play(&path.to_string_lossy()) {
+                crate::log!("App: Error playing file: {:?}", _e);
             } else {
                 self.current_index = Some(index);
                 self.load_track_assets(&path);

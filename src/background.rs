@@ -81,8 +81,8 @@ fn scan_directory(
                     (metadata, state)
                 }
                 Ok((metadata, None)) => (metadata, AlbumArtCacheState::CheckedWithoutArt),
-                Err(error) => {
-                    crate::log!("Queue scanner: failed to read {:?}: {:?}", path, error);
+                Err(_error) => {
+                    crate::log!("Queue scanner: failed to read {:?}: {:?}", path, _error);
                     continue;
                 }
             }
@@ -192,8 +192,12 @@ fn load_track_assets(request: TrackAssetRequest) -> TrackAssetResult {
             Ok(None) => {
                 album_art_checked = true;
             }
-            Err(error) => {
-                crate::log!("Track assets: failed to read artwork from {:?}: {:?}", request.path, error);
+            Err(_error) => {
+                crate::log!(
+                    "Track assets: failed to read artwork from {:?}: {:?}",
+                    request.path,
+                    _error
+                );
             }
         }
     }

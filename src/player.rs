@@ -15,8 +15,8 @@ impl Player {
             match option.split_once('=') {
                 Some((key, value)) => {
                     let key = key.trim().strip_prefix("--").unwrap_or(key.trim());
-                    if let Err(e) = mpv.set_property(key, value.trim()) {
-                        crate::log!("mpv: failed to set option {}={}: {}", key, value, e);
+                    if let Err(_e) = mpv.set_property(key, value.trim()) {
+                        crate::log!("mpv: failed to set option {}={}: {}", key, value, _e);
                     }
                 }
                 None => {
