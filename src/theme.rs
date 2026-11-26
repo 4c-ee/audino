@@ -7,23 +7,43 @@ use std::sync::OnceLock;
 static CURRENT_THEME: OnceLock<Theme> = OnceLock::new();
 
 pub fn global_theme() -> &'static Theme {
-    CURRENT_THEME.get_or_init(|| Theme::load().unwrap_or_default())
+    CURRENT_THEME.get_or_init(|| Theme::from_config(&Config::load()))
 }
 
 pub fn set_global_theme(theme: Theme) {
     let _ = CURRENT_THEME.set(theme);
 }
 
-pub fn config_value(key: &str) -> Option<String> {
-    let config_path = Theme::config_path()?;
-    if !config_path.exists() {
-        return None;
+/// Parsed audino configuration values.
+///
+/// The configuration file is loaded once during startup and then passed to
+/// the components that need it. Keeping the parsed values together avoids
+/// independently reading and parsing the same file for the theme, library
+/// path, and mpv options.
+#[derive(Debug, Default)]
+pub struct Config {
+    values: HashMap<String, String>,
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let Some(config_path) = config_path() else {
+            return Self::default();
+        };
+        let Ok(content) = fs::read_to_string(config_path) else {
+            return Self::default();
+        };
+        Self {
+            values: parse_kv_config(&content),
+        }
     }
-    let content = fs::read_to_string(&config_path).ok()?;
-    parse_kv_config(&content)
-        .get(key)
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.values
+            .get(key)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -83,76 +103,68 @@ impl Default for ThemeColors {
 }
 
 impl Theme {
-    pub fn load() -> Option<Self> {
-        let config_path = Self::config_path()?;
-        if !config_path.exists() {
-            return None;
-        }
-
-        let content = fs::read_to_string(&config_path).ok()?;
-        let pairs = parse_kv_config(&content);
-
+    pub fn from_config(config: &Config) -> Self {
         let mut colors = ThemeColors::default();
 
-        if let Some(v) = pairs.get("folder_selected") {
+        if let Some(v) = config.get("folder_selected") {
             colors.folder_selected = parse_color(v);
         }
-        if let Some(v) = pairs.get("folder_normal") {
+        if let Some(v) = config.get("folder_normal") {
             colors.folder_normal = parse_color(v);
         }
-        if let Some(v) = pairs.get("queue_current") {
+        if let Some(v) = config.get("queue_current") {
             colors.queue_current = parse_color(v);
         }
-        if let Some(v) = pairs.get("queue_played") {
+        if let Some(v) = config.get("queue_played") {
             colors.queue_played = parse_color(v);
         }
-        if let Some(v) = pairs.get("queue_normal") {
+        if let Some(v) = config.get("queue_normal") {
             colors.queue_normal = parse_color(v);
         }
-        if let Some(v) = pairs.get("border_focused") {
+        if let Some(v) = config.get("border_focused") {
             colors.border_focused = parse_color(v);
         }
-        if let Some(v) = pairs.get("border_unfocused") {
+        if let Some(v) = config.get("border_unfocused") {
             colors.border_unfocused = parse_color(v);
         }
-        if let Some(v) = pairs.get("title_fg") {
+        if let Some(v) = config.get("title_fg") {
             colors.title_fg = parse_color(v);
         }
-        if let Some(v) = pairs.get("progress_filled") {
+        if let Some(v) = config.get("progress_filled") {
             colors.progress_filled = parse_color(v);
         }
-        if let Some(v) = pairs.get("progress_empty") {
+        if let Some(v) = config.get("progress_empty") {
             colors.progress_empty = parse_color(v);
         }
-        if let Some(v) = pairs.get("lyric_active") {
+        if let Some(v) = config.get("lyric_active") {
             colors.lyric_active = parse_color(v);
         }
-        if let Some(v) = pairs.get("lyric_inactive") {
+        if let Some(v) = config.get("lyric_inactive") {
             colors.lyric_inactive = parse_color(v);
         }
-        if let Some(v) = pairs.get("moving_track_bg") {
+        if let Some(v) = config.get("moving_track_bg") {
             colors.moving_track_bg = parse_color(v);
         }
-        if let Some(v) = pairs.get("moving_track_fg") {
+        if let Some(v) = config.get("moving_track_fg") {
             colors.moving_track_fg = parse_color(v);
         }
-        if let Some(v) = pairs.get("controls_selected") {
+        if let Some(v) = config.get("controls_selected") {
             colors.controls_selected = parse_color(v);
         }
 
-        let corner_rounding = pairs
+        let corner_rounding = config
             .get("corner_rounding")
             .map(|v| v.trim().to_lowercase())
             .map(|v| v == "1" || v == "true" || v == "yes" || v == "on")
             .unwrap_or(false);
 
-        Some(Self { colors, corner_rounding })
+        Self { colors, corner_rounding }
     }
+}
 
-    fn config_path() -> Option<PathBuf> {
-        let home = std::env::var("HOME").ok()?;
-        Some(PathBuf::from(home).join(".config").join("audino").join("audino.conf"))
-    }
+fn config_path() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    Some(PathBuf::from(home).join(".config").join("audino").join("audino.conf"))
 }
 
 fn parse_kv_config(content: &str) -> HashMap<String, String> {

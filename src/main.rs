@@ -7,7 +7,7 @@ mod theme;
 
 use std::{io, thread, time::{Duration, Instant}, path::PathBuf};
 use anyhow::Result;
-use theme::Theme;
+use theme::{Config, Theme};
 use crossterm::{
     Command,
     event::{self, Event, KeyCode},
@@ -100,7 +100,10 @@ impl Command for AlternateScrollMode {
 fn main() -> Result<()> {
     log!("Starting audino");
 
-    let theme = Theme::load().unwrap_or_default();
+    // Read and parse the configuration once, then share the resulting values
+    // with every component that needs them.
+    let config = Config::load();
+    let theme = Theme::from_config(&config);
     theme::set_global_theme(theme);
 
     // Parse CLI args before touching the terminal so errors print cleanly
@@ -124,12 +127,16 @@ fn main() -> Result<()> {
     }
 
     let library_path = library_path
-        .or_else(|| theme::config_value("library_path").map(|v| expand_tilde(&v)))
+        .or_else(|| config.get("library_path").map(expand_tilde))
         .unwrap_or_else(|| {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
             PathBuf::from(home).join("Music")
         });
-    let mut app = App::new(library_path);
+    let mpv_options = config
+        .get("mpv_options")
+        .map(|value| value.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut app = App::new(library_path, &mpv_options);
 
     // Setup terminal
     enable_raw_mode()?;
