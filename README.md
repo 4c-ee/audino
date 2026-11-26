@@ -44,7 +44,12 @@ Press Tab to flip between the panels:
 3. Player:
    * Space: Play/pause.
    * Arrow keys: Up/down to adjust volume, left/right to skip back/forward five seconds.
-     
+
+Global playback shortcuts:
+   * M: Toggle mute.
+   * P: Play/pause.
+   * 0: Restart the current song.
+
 Press Q to exit.
 
 ## Configuration

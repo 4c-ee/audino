@@ -334,7 +334,7 @@ fn render_player_bar(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::t
         }
     }
 
-    let (pos, dur, vol) = app.cached_player_state();
+    let (pos, dur, vol, muted) = app.cached_player_state();
     let progress = if dur > 0.0 { pos / dur } else { 0.0 };
 
     let current_track_item = app.current_index.and_then(|i| app.queue.get(i));
@@ -382,13 +382,18 @@ fn render_player_bar(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::t
     let filled = (width as f64 * progress) as usize;
     let bar_filled = "=".repeat(filled);
     let bar_empty = "-".repeat(width.saturating_sub(filled));
+    let volume_info = if muted {
+        "Muted".to_string()
+    } else {
+        format!("Vol: {:.0}%", vol)
+    };
     let time_info = format!(
-        " {}:{:02} / {}:{:02} | Vol: {:.0}% ",
+        " {}:{:02} / {}:{:02} | {} ",
         (pos / 60.0) as u32,
         (pos % 60.0) as u32,
         (dur / 60.0) as u32,
         (dur % 60.0) as u32,
-        vol
+        volume_info
     );
 
     let progress_text = vec![
@@ -422,7 +427,7 @@ fn render_player_bar(f: &mut Frame, app: &mut App, area: Rect, colors: &crate::t
         }
         lines
     } else {
-        vec![Line::from("No lyrics found").alignment(Alignment::Center)]
+        Vec::new()
     };
 
     let lyric_paragraph = Paragraph::new(lyric_lines)

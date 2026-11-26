@@ -210,6 +210,9 @@ where B::Error: std::error::Error + Send + Sync + 'static
                 }
 
                 match key.code {
+                    KeyCode::Char('m' | 'M') => app.toggle_mute(),
+                    KeyCode::Char('p' | 'P') => app.toggle_pause(),
+                    KeyCode::Char('0') => app.restart_track(),
                     KeyCode::Char('q') => app.quit(),
                     KeyCode::Char('/') => {
                         if app.focus == Focus::Tree {
@@ -226,10 +229,7 @@ where B::Error: std::error::Error + Send + Sync + 'static
                     KeyCode::Tab => app.next_focus(),
                     KeyCode::Char(' ') => {
                         match app.focus {
-                            Focus::Player => {
-                                let paused = app.player.get_paused().unwrap_or(false);
-                                app.player.pause(!paused).ok();
-                            }
+                            Focus::Player => app.toggle_pause(),
                             Focus::Queue => {
                                 app.is_moving_track = !app.is_moving_track;
                             }

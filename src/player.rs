@@ -92,4 +92,16 @@ impl Player {
         self.mpv.get_property::<f64>("volume")
             .map_err(|e| anyhow::anyhow!("mpv get_property volume error: {}", e))
     }
+
+    pub fn get_muted(&self) -> Result<bool> {
+        self.mpv
+            .get_property::<bool>("mute")
+            .map_err(|e| anyhow::anyhow!("mpv get_property mute error: {}", e))
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        self.mpv
+            .set_property("mute", muted)
+            .map_err(|e| anyhow::anyhow!("mpv set_property mute error: {}", e))
+    }
 }

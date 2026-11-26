@@ -140,6 +140,7 @@ pub struct TickRenderCache {
     pub position: f64,
     pub duration: f64,
     pub volume: f64,
+    pub muted: bool,
 }
 
 impl App {
@@ -212,6 +213,7 @@ impl App {
                 position: 0.0,
                 duration: 0.0,
                 volume: 100.0,
+                muted: false,
             },
             last_mpris_playback: None,
             last_mpris_metadata_path: None,
@@ -306,6 +308,24 @@ impl App {
         }
     }
 
+    pub fn toggle_pause(&mut self) {
+        if self.current_index.is_some() {
+            let paused = self.player.get_paused().unwrap_or(false);
+            self.player.pause(!paused).ok();
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let muted = self.player.get_muted().unwrap_or(false);
+        self.player.set_muted(!muted).ok();
+    }
+
+    pub fn restart_track(&mut self) {
+        if self.current_index.is_some() && !self.player.is_empty() {
+            self.player.seek(0.0).ok();
+        }
+    }
+
     pub fn tick(&mut self) {
         self.poll_queue_scanner();
         self.poll_track_assets();
@@ -318,15 +338,18 @@ impl App {
                     self.play_index(next);
                 } else {
                     self.current_index = None;
+                    self.clear_track_assets();
                 }
             }
         }
         let pos = self.player.get_position().unwrap_or(0.0);
         let dur = self.player.get_duration().unwrap_or(0.0);
         let vol = self.player.get_volume().unwrap_or(100.0);
+        let muted = self.player.get_muted().unwrap_or(false);
         self.tick_render_cache.position = pos;
         self.tick_render_cache.duration = dur;
         self.tick_render_cache.volume = vol;
+        self.tick_render_cache.muted = muted;
         self.update_mpris_playback();
         self.update_mpris_volume(vol);
 
@@ -342,14 +365,18 @@ impl App {
         }
     }
 
-    fn load_track_assets(&mut self, path: &Path) {
-        // Clear the previous track's assets immediately. Decoding, resizing,
-        // and lyric parsing are performed by the background asset worker.
+    fn clear_track_assets(&mut self) {
         self.current_album_art = None;
         self.current_protocol = None;
         self.last_art_area = None;
         self.lyrics_path = None;
         self.lyrics.clear();
+    }
+
+    fn load_track_assets(&mut self, path: &Path) {
+        // Clear the previous track's assets immediately. Decoding, resizing,
+        // and lyric parsing are performed by the background asset worker.
+        self.clear_track_assets();
 
         let request = TrackAssetRequest {
             path: path.to_path_buf(),
@@ -500,6 +527,7 @@ impl App {
                     // Stop playback so the UI and the player stay consistent.
                     self.player.stop().ok();
                     self.current_index = None;
+                    self.clear_track_assets();
                 } else if curr > self.selected_queue_index {
                     self.current_index = Some(curr - 1);
                 }
@@ -811,11 +839,12 @@ impl App {
         }
     }
 
-    pub fn cached_player_state(&self) -> (f64, f64, f64) {
+    pub fn cached_player_state(&self) -> (f64, f64, f64, bool) {
         (
             self.tick_render_cache.position,
             self.tick_render_cache.duration,
             self.tick_render_cache.volume,
+            self.tick_render_cache.muted,
         )
     }
 }
