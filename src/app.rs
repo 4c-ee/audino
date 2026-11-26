@@ -1,7 +1,8 @@
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
+use crate::background::{QueueScanResult, is_audio_file, spawn_queue_scanner};
 use crate::player::Player;
 use crate::metadata::MetadataProvider;
 use crate::lyrics::{self, LyricLine};
@@ -126,6 +127,9 @@ pub struct App {
     pub mpris_metadata_pending: bool,
     pub last_mpris_position_ms: u128,
     pub last_mpris_volume: Option<f64>,
+    queue_scan_tx: Sender<PathBuf>,
+    queue_scan_rx: Receiver<QueueScanResult>,
+    play_pending_queue_add: bool,
 }
 
 pub struct TickRenderCache {
@@ -142,6 +146,10 @@ impl App {
         let placeholder_full = image::load_from_memory(placeholder_bytes)
             .expect("Failed to load embedded placeholder.png");
         let placeholder_img = Arc::new(pre_resize_for_art(&placeholder_full));
+
+        let metadata = MetadataProvider::new();
+        let cached_metadata = metadata.cached_metadata_snapshot();
+        let (queue_scan_tx, queue_scan_rx) = spawn_queue_scanner(cached_metadata);
 
         let (mpris_tx, mpris_rx) = mpsc::channel();
         let config_mpris = PlatformConfig {
@@ -160,7 +168,7 @@ impl App {
 
         let mut app = Self {
             player: Player::new(mpv_options),
-            metadata: MetadataProvider::new(),
+            metadata,
             picker,
             current_album_art: None,
             current_protocol: None,
@@ -203,6 +211,9 @@ impl App {
             mpris_metadata_pending: false,
             last_mpris_position_ms: 0,
             last_mpris_volume: None,
+            queue_scan_tx,
+            queue_scan_rx,
+            play_pending_queue_add: false,
         };
         app.update_folder_items();
         app.folder_tree_state.select(Some(0));
@@ -210,62 +221,22 @@ impl App {
         app
     }
 
-    pub fn add_to_queue(&mut self, path: PathBuf) {
+    /// Add a file immediately or schedule a directory scan on the background
+    /// worker. Returns true when the item was queued synchronously.
+    pub fn add_to_queue(&mut self, path: PathBuf) -> bool {
         if path.is_file() {
             if let Ok(meta) = self.metadata.get_metadata(&path) {
                 self.queue.push(QueueItem::new(path, self.next_id, meta));
                 self.next_id += 1;
                 self.queue_items_dirty = true;
+                return true;
             }
         } else if path.is_dir() {
-            let mut items = Vec::new();
-            if let Ok(rd) = std::fs::read_dir(&path) {
-                for entry in rd.filter_map(|e| e.ok()) {
-                    let p = entry.path();
-                    if p.is_file() && self.is_audio_file(&p) {
-                        items.push(p);
-                    }
-                }
+            if self.queue_scan_tx.send(path).is_err() {
+                crate::log!("Queue scanner: worker is no longer running");
             }
-
-            let mut meta_items: Vec<(u32, PathBuf, Arc<TrackMetadata>)> = Vec::new();
-            for p in items {
-                if let Ok(meta) = self.metadata.get_metadata(&p) {
-                    let track = meta
-                        .track_number
-                        .as_deref()
-                        .and_then(|t| t.split('/').next())
-                        .and_then(|t| t.parse::<u32>().ok())
-                        .unwrap_or(u32::MAX);
-                    meta_items.push((track, p, meta));
-                }
-            }
-            // Schwartzian transform: lowercase each filename once, then sort indices.
-            let mut order: Vec<(u32, String, usize)> = meta_items
-                .iter()
-                .enumerate()
-                .map(|(i, (track, p, _))| {
-                    (*track,
-                     p.file_name().unwrap_or_default().to_string_lossy().to_lowercase(),
-                     i)
-                })
-                .collect();
-            order.sort();
-
-            for (_, _, idx) in order {
-                let (_, p, meta) = meta_items[idx].clone();
-                self.queue.push(QueueItem::new(p, self.next_id, meta));
-                self.next_id += 1;
-            }
-            self.queue_items_dirty = true;
         }
-    }
-
-    fn is_audio_file(&self, path: &PathBuf) -> bool {
-        path.extension().map_or(false, |ext| {
-            let ext = ext.to_string_lossy().to_lowercase();
-            ext == "mp3" || ext == "flac" || ext == "ogg" || ext == "m4a" || ext == "opus" || ext == "wav"
-        })
+        false
     }
 
     pub fn update_folder_items(&mut self) {
@@ -281,7 +252,7 @@ impl App {
                                 }
                             }
                         }
-                        if p.is_dir() || self.is_audio_file(&p) {
+                        if p.is_dir() || is_audio_file(&p) {
                             Some(p)
                         } else {
                             None
@@ -327,6 +298,8 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.poll_queue_scanner();
+
         if self.player.is_empty() {
             if let Some(current) = self.current_index {
                 let next = current + 1;
@@ -412,9 +385,36 @@ impl App {
     pub fn play_selected_tree(&mut self) {
         if let Some(path) = self.folder_items.get(self.selected_folder_index).cloned() {
             let old_len = self.queue.len();
-            self.add_to_queue(path);
-            if self.current_index.is_none() && self.queue.len() > old_len {
-                self.play_index(old_len);
+            let is_directory = path.is_dir();
+            let added_immediately = self.add_to_queue(path);
+            if self.current_index.is_none() {
+                if added_immediately && self.queue.len() > old_len {
+                    self.play_index(old_len);
+                } else if is_directory {
+                    // Directory metadata is extracted in the background. Start
+                    // playback once the first completed scan reaches the queue.
+                    self.play_pending_queue_add = true;
+                }
+            }
+        }
+    }
+
+    fn poll_queue_scanner(&mut self) {
+        while let Ok(result) = self.queue_scan_rx.try_recv() {
+            let first_new_index = self.queue.len();
+            for (path, metadata) in result.items {
+                self.metadata.store_metadata(&path, &metadata);
+                let metadata = Arc::new(metadata);
+                self.queue.push(QueueItem::new(path, self.next_id, metadata));
+                self.next_id += 1;
+            }
+            self.queue_items_dirty = true;
+
+            if self.play_pending_queue_add {
+                self.play_pending_queue_add = false;
+                if self.current_index.is_none() && first_new_index < self.queue.len() {
+                    self.play_index(first_new_index);
+                }
             }
         }
     }

@@ -10,7 +10,7 @@ pub use lofty::{TrackMetadata, extract_metadata, extract_album_art};
 /// A cached track's metadata along with the file state it was extracted from.
 /// If the file's mtime or size no longer match, the entry (and any extracted
 /// album art) is considered stale and re-extracted.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedTrack {
     meta: TrackMetadata,
     mtime_secs: u64,
@@ -20,6 +20,25 @@ struct CachedTrack {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct MetadataCache {
     tracks: HashMap<PathBuf, CachedTrack>,
+}
+
+/// A read-only snapshot of cached metadata that can be shared with a
+/// background worker.
+#[derive(Clone)]
+pub struct CachedMetadata {
+    metadata: TrackMetadata,
+    mtime_secs: u64,
+    size: u64,
+}
+
+impl CachedMetadata {
+    pub fn metadata(&self) -> TrackMetadata {
+        self.metadata.clone()
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        file_mtime_size(path) == Some((self.mtime_secs, self.size))
+    }
 }
 
 use serde::{Serialize, Deserialize};
@@ -99,6 +118,25 @@ impl MetadataProvider {
         self.unsaved_changes += 1;
     }
 
+    /// Return the currently cached metadata so background workers can avoid
+    /// reading files that have not changed since the last scan.
+    pub fn cached_metadata_snapshot(&self) -> HashMap<PathBuf, CachedMetadata> {
+        self.cache
+            .tracks
+            .iter()
+            .map(|(path, entry)| {
+                (
+                    path.clone(),
+                    CachedMetadata {
+                        metadata: entry.meta.clone(),
+                        mtime_secs: entry.mtime_secs,
+                        size: entry.size,
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub fn get_metadata(&mut self, path: &Path) -> Result<Arc<TrackMetadata>> {
         if let Some(entry) = self.cache.tracks.get(path) {
             match file_mtime_size(path) {
@@ -128,6 +166,30 @@ impl MetadataProvider {
             self.save_cache()?;
         }
         Ok(meta)
+    }
+
+    /// Store metadata that was extracted on a background worker. This keeps
+    /// the metadata cache warm without re-reading the audio file on the UI
+    /// thread.
+    pub fn store_metadata(&mut self, path: &Path, metadata: &TrackMetadata) {
+        let (mtime_secs, size) = file_mtime_size(path).unwrap_or((0, 0));
+        if let Some(existing) = self.cache.tracks.get(path)
+            && (existing.mtime_secs, existing.size) != (mtime_secs, size)
+        {
+            // The background worker found a newer file state. Remove any
+            // artwork extracted from the previous version as well.
+            self.invalidate(path);
+        }
+        self.cache.tracks.insert(
+            path.to_path_buf(),
+            CachedTrack {
+                meta: metadata.clone(),
+                mtime_secs,
+                size,
+            },
+        );
+        self.dirty = true;
+        self.unsaved_changes += 1;
     }
 
     fn save_cache(&mut self) -> Result<()> {
